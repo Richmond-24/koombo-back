@@ -82,6 +82,9 @@ const allowedOrigins = [
 
   'https://unimart-backend-f4ss.onrender.com',
   'https://unimart-backend-2.onrender.com',
+  'https://koomboapp.com',
+  'https://www.koomboapp.com',
+  'https://koombo-back.onrender.com',
 ];
 
 const uniqueAllowedOrigins = [
@@ -2752,9 +2755,6 @@ app.post(
             sellerName:
               sellerCQ.fullName,
 
-            sellerEmail:
-              sellerCQ.email,
-
             sellerPhone:
               sellerCQ.phone,
 
@@ -4054,7 +4054,7 @@ app.get(
         const authSeller = await sellerAuth.authenticate(req);
         if (authSeller) {
           req.seller = authSeller;
-          if (String(req.seller._id) !== String(body.sellerId)) {
+          if (String(req.seller._id) !== String(sellerId)) {
             return res.status(403).json({ success: false, error: 'You cannot access these seller listings.' });
           }
         }
