@@ -6,6 +6,7 @@ const Seller = require('../models/Seller');
 const { buildSellerStoreUrl } = require('../services/sellerStoreService');
 const { requireAdmin } = require('./hero');
 const { sendSellerWelcomeEmail } = require('../services/emailService');
+const { verifyGoogleCredential } = require('../services/googleAuthService');
 
 const router = express.Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'dev-secret';
@@ -45,73 +46,31 @@ function createSellerToken(seller) {
   return jwt.sign({ id: seller._id, email: seller.email, role: 'seller' }, JWT_SECRET, { expiresIn: TOKEN_EXPIRES_IN });
 }
 
-function sessionPayload(seller) {
+function setAuthCookie(res, token) {
+  const production = process.env.NODE_ENV === 'production';
+  res.cookie('seller_auth', token, {
+    httpOnly: true,
+    secure: production,
+    sameSite: production ? 'none' : 'lax',
+    maxAge: 30 * 24 * 60 * 60 * 1000,
+    path: '/',
+  });
+}
+
+function sessionPayload(seller, res) {
   const profile = publicSeller(seller);
   const token = createSellerToken(seller);
+  if (res) setAuthCookie(res, token);
   return { success: true, token, sellerToken: token, sellerId: String(seller._id), seller: profile, user: { ...profile, name: profile.fullName, role: 'seller' } };
 }
 
-function getConfiguredGoogleClientIds() {
-  return Array.from(new Set(
-    [process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_ID]
-      .map((value) => String(value || '').trim())
-      .filter(Boolean)
-      .filter((value) => !/your_|your-google|your_google_client_id_here|google_client_id_here|example|placeholder/i.test(value)),
-  ));
-}
-
-async function verifyGoogleCredential(idToken) {
-  const configuredClientIds = getConfiguredGoogleClientIds();
-  if (!configuredClientIds.length) {
-    const error = new Error('Google sign-in is not configured on this app. Please use email and password instead.');
-    error.status = 503;
-    throw error;
-  }
-  if (!idToken) {
-    const error = new Error('Google credential is required.');
-    error.status = 400;
-    throw error;
-  }
-
-  let response;
-  try {
-    response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-  } catch {
-    const error = new Error('Could not verify your Google account. Please try again.');
-    error.status = 502;
-    throw error;
-  }
-  if (!response.ok) {
-    const error = new Error('Google sign-in could not verify this account. Please try again.');
-    error.status = 401;
-    throw error;
-  }
-
-  const claims = await response.json();
-  const verifiedEmail = claims.email_verified === true || claims.email_verified === 'true';
-  const allowedAudiences = new Set(configuredClientIds);
-  const validAudience = Boolean(claims.aud && allowedAudiences.has(String(claims.aud)));
-  const validIssuer = !claims.iss || ['accounts.google.com', 'https://accounts.google.com'].includes(String(claims.iss));
-  const expiresAt = Number(claims.exp || 0);
-  const validExpiry = expiresAt > 0 && expiresAt > Math.floor(Date.now() / 1000);
-  if (!validAudience || !validIssuer || !validExpiry || !verifiedEmail || !claims.email || !claims.sub) {
-    const error = new Error('Google returned an invalid or unverified account. Make sure the OAuth client ID matches the configured origins in Google Cloud Console.');
-    error.status = 401;
-    throw error;
-  }
-  return {
-    id: String(claims.sub),
-    email: String(claims.email).trim().toLowerCase(),
-    fullName: String(claims.name || claims.given_name || '').trim(),
-  };
-}
-
 function hasSellerAuthorization(req) {
-  return /^Bearer\s+/i.test(String(req.get('authorization') || ''));
+  return /^Bearer\s+/i.test(String(req.get('authorization') || '')) || Boolean(req.cookies?.seller_auth);
 }
 
 async function authenticate(req) {
-  const token = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  const bearer = String(req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  const token = bearer || String(req.cookies?.seller_auth || '');
   if (!token) return null;
   try {
     const claims = jwt.verify(token, JWT_SECRET);
@@ -214,7 +173,7 @@ router.post('/register', async (req, res) => {
         console.warn('[seller-auth:referral]', error?.message || error);
       }
     }
-    return res.status(201).json(sessionPayload(seller));
+    return res.status(201).json(sessionPayload(seller, res));
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ success: false, error: 'A seller account already exists for this email.' });
     if (error?.status) return res.status(error.status).json({ success: false, error: error.message });
@@ -231,7 +190,7 @@ router.post('/login', async (req, res) => {
     if (!email || !password) return res.status(400).json({ success: false, error: 'Email and password are required.' });
     const seller = await Seller.findOne({ email }).select('+passwordHash');
     if (seller?.passwordHash && await bcrypt.compare(password, seller.passwordHash)) {
-      return res.json(sessionPayload(seller));
+      return res.json(sessionPayload(seller, res));
     }
 
     // Older seller signups created a ConnectorProfile and a Seller profile.
@@ -247,7 +206,7 @@ router.post('/login', async (req, res) => {
       if (linkedSeller) {
         linkedSeller.passwordHash = connector.passwordHash;
         await linkedSeller.save();
-        return res.json(sessionPayload(linkedSeller));
+        return res.json(sessionPayload(linkedSeller, res));
       }
       return res.status(403).json({ success: false, error: 'This email belongs to a connector account without a seller profile. Create a seller account to continue.' });
     }
@@ -294,14 +253,14 @@ router.post('/google', async (req, res) => {
       seller.storeSlug = String(seller._id);
       await seller.save();
       await sendNewSellerWelcomeEmail(seller);
-      return res.status(201).json(sessionPayload(seller));
+      return res.status(201).json(sessionPayload(seller, res));
     }
 
     if (seller.googleId && seller.googleId !== identity.id) return res.status(401).json({ success: false, error: 'This Google account is not linked to the seller account.' });
     if (!seller.googleId) seller.googleId = identity.id;
     if (!seller.passwordHash) seller.authProvider = 'google';
     await seller.save();
-    return res.json(sessionPayload(seller));
+    return res.json(sessionPayload(seller, res));
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ success: false, error: 'A seller account already exists for this Google email.' });
     if (error?.status) return res.status(error.status).json({ success: false, error: error.message });
@@ -376,6 +335,12 @@ router.get('/dashboard', requireSellerAuth, (req, res) => {
 });
 
 router.get('/me', requireSellerAuth, (req, res) => res.json({ success: true, seller: publicSeller(req.seller) }));
+
+router.post('/logout', (req, res) => {
+  const production = process.env.NODE_ENV === 'production';
+  res.clearCookie('seller_auth', { httpOnly: true, secure: production, sameSite: production ? 'none' : 'lax', path: '/' });
+  return res.json({ success: true });
+});
 
 module.exports = router;
 module.exports.authenticate = authenticate;

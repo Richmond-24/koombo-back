@@ -625,7 +625,8 @@ async function generateShuriReply({ userMessage, history = [], customerId = null
   }
 
   const apiKey = String(process.env.OPENROUTER_API_KEY || '').trim();
-  const model = String(process.env.OPENROUTER_MODEL || 'openai/gpt-4o-mini').trim() || 'openai/gpt-4o-mini';
+  const apiUrl = String(process.env.OPENROUTER_API_URL || 'https://openrouter.ai/api/v1/chat/completions').trim();
+  const model = String(process.env.OPENROUTER_MODEL || process.env.OPENROUTER_PRIMARY_MODEL || 'openai/gpt-4o-mini').trim() || 'openai/gpt-4o-mini';
 
   if (!apiKey) {
     const knowledge = retrieveKoomboKnowledge(normalizedQuestion, 3);
@@ -647,7 +648,7 @@ async function generateShuriReply({ userMessage, history = [], customerId = null
 
   let response;
   try {
-    response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    response = await fetch(apiUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -740,7 +741,7 @@ async function generateShuriReply({ userMessage, history = [], customerId = null
 
     let followUpResponse;
     try {
-      followUpResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      followUpResponse = await fetch(apiUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -816,7 +817,7 @@ async function buildCatalogFallback(userMessage) {
         source: 'catalog-unavailable',
       };
     }
-    if (products.length > 0) {
+    if (products.length) {
       return {
         answer: `I found ${products.length} live Koombo ${products.length === 1 ? 'listing' : 'listings'} matching “${query}”.`,
         products,
@@ -825,31 +826,20 @@ async function buildCatalogFallback(userMessage) {
       };
     }
   } catch (error) {
-    // Keep a useful grounded fallback below.
-  }
-
-  if (shoppingIntent) {
-    return {
-      answer: `I couldn't confirm live listings for “${query}” right now. Please try a product name or category, or browse the Shop page.`,
-      products: [],
-      suggestions: [],
-      source: 'catalog-unavailable',
-    };
+    console.error('[Shuri] Catalog fallback search error:', error?.message || error);
   }
 
   return {
-    answer: "I don't have confirmed information for that question yet. I can help with Koombo shopping, seller listings, delivery, payments, or support.",
+    answer: 'I couldn\'t find any listings matching that query. Please try a different search term or check back later.',
     products: [],
     suggestions: [],
-    source: 'koombo-help',
+    source: 'catalog-fallback',
   };
 }
 
 module.exports = {
-  SHURI_SYSTEM_PROMPT,
-  MARKETPLACE_TOOLS,
-  FAQS,
   generateShuriReply,
   buildCatalogFallback,
-  sanitizeShuriText,
+  SHURI_SYSTEM_PROMPT,
+  MARKETPLACE_TOOLS,
 };

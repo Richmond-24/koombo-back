@@ -17,6 +17,7 @@ const dotenv = require('dotenv');
 const rateLimit = require('express-rate-limit');
 const helmet = require('helmet');
 const compression = require('compression');
+const cookieParser = require('cookie-parser');
 const crypto = require('crypto');
 const upload = require('./middleware/upload');
 const cloudinary = require('./config/cloudinary');
@@ -176,6 +177,9 @@ app.use(
     parameterLimit: 1000,
   })
 );
+
+// Parse HTTP-only auth cookies used by seller, connector, and buyer sessions.
+app.use(cookieParser());
 
 // Reject MongoDB operator injection in JSON bodies and query strings
 // (e.g. {"email":{"$gt":""}}) while leaving legitimate string content
@@ -2752,7 +2756,7 @@ app.post(
           };
 
           const listingData = {
-            sellerName:
+                                                                                                                                                         sellerName:
               sellerCQ.fullName,
 
             sellerPhone:
@@ -5956,7 +5960,7 @@ process.on(
 process.on(
   'uncaughtException',
   (err) => {
-    if (isPortConflictError(err)) {
+    if ( isPortConflictError(err)) {
       handlePortConflict(err);
       return;
     }

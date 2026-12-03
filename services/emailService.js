@@ -97,7 +97,9 @@ function buildGeneralWelcomeTemplateVariables(user) {
 
 async function sendGeneralWelcomeEmail(user) {
   const apiKey = process.env.RESEND_API_KEY;
-  const templateId = process.env.RESEND_GENERAL_WELCOME_TEMPLATE_ID;
+  const templateId = process.env.RESEND_WELCOME_TEMPLATE_ID
+    || process.env.RESEND_GENERAL_WELCOME_TEMPLATE_ID
+    || '11d2465b-3492-4f26-8d84-aea0a8704f65';
   const fromAddress = process.env.RESEND_FROM_EMAIL || 'Koombo Team <support@koomboapp.com>';
   const email = String(user?.email || '').trim().toLowerCase();
 

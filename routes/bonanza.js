@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const crypto = require('node:crypto');
 const BonanzaWaitlist = require('../models/BonanzaWaitlist');
 const { requireAdmin } = require('./hero');
+const { verifyGoogleCredential } = require('../services/googleAuthService');
 
 const router = express.Router();
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://localhost:27017/unimart';
@@ -88,6 +89,7 @@ router.post('/auth/google', async (req, res) => {
 
     const secret = process.env.JWT_SECRET || 'dev-secret';
     const token = jwt.sign({ id: String(record._id), email: record.email, role: 'buyer' }, secret, { expiresIn: '30d' });
+    setBuyerAuthCookie(res, token);
     return res.json({
       success: true,
       token,
@@ -111,6 +113,7 @@ router.post('/auth/google', async (req, res) => {
       if (existing) {
         const secret = process.env.JWT_SECRET || 'dev-secret';
         const token = jwt.sign({ id: String(existing._id), email: existing.email, role: 'buyer' }, secret, { expiresIn: '30d' });
+        setBuyerAuthCookie(res, token);
         return res.json({ success: true, token, buyerToken: token, buyerId: String(existing._id), buyer: { id: String(existing._id), fullName: existing.fullName, email: existing.email, authProvider: existing.authProvider, registrationSource: existing.registrationSource } });
       }
     }
@@ -182,6 +185,7 @@ router.post('/auth/facebook', async (req, res) => {
       return res.status(401).json({ success: false, error: 'This Facebook account is not linked to this Koombo buyer account.' });
     }
 
+    const isNewFacebookAccount = !record;
     if (!record) {
       record = await BonanzaWaitlist.create({
         fullName,
@@ -201,7 +205,22 @@ router.post('/auth/facebook', async (req, res) => {
       await record.save();
     }
 
+    if (isNewFacebookAccount && record.email) {
+      record.welcomeEmailAttempts = (record.welcomeEmailAttempts || 0) + 1;
+      try {
+        record.welcomeEmailMessageId = await sendWelcome(record);
+        record.welcomeEmailStatus = 'sent';
+        record.welcomeEmailSentAt = new Date();
+        record.welcomeEmailError = '';
+      } catch (error) {
+        record.welcomeEmailStatus = 'failed';
+        record.welcomeEmailError = error instanceof Error ? error.message : 'Email delivery failed';
+      }
+      await record.save();
+    }
+
     const token = jwt.sign({ id: String(record._id), email: record.email || '', role: 'buyer' }, secret, { expiresIn: '30d' });
+    setBuyerAuthCookie(res, token);
     return res.json({
       success: true,
       token,
@@ -226,6 +245,7 @@ router.post('/auth/facebook', async (req, res) => {
         const existing = await BonanzaWaitlist.findOne({ email: existingEmail }).select('+facebookId');
         if (existing) {
           const token = jwt.sign({ id: String(existing._id), email: existing.email, role: 'buyer' }, process.env.JWT_SECRET || 'dev-secret', { expiresIn: '30d' });
+          setBuyerAuthCookie(res, token);
           return res.json({ success: true, token, buyerToken: token, buyerId: String(existing._id), buyer: { id: String(existing._id), fullName: existing.fullName, email: existing.email, avatarUrl: existing.avatarUrl || '', authProvider: 'facebook' } });
         }
       }
@@ -249,6 +269,7 @@ router.post('/login', async (req, res) => {
     }
     const secret = process.env.JWT_SECRET || 'dev-secret';
     const token = jwt.sign({ id: String(record._id), email: record.email, role: 'buyer' }, secret, { expiresIn: '30d' });
+    setBuyerAuthCookie(res, token);
     return res.json({ success: true, token, buyerToken: token, buyerId: String(record._id), buyer: {
       id: String(record._id), fullName: record.fullName, email: record.email, avatarUrl: record.avatarUrl || '',
       authProvider: record.authProvider, googleId: record.googleId, registrationSource: record.registrationSource,
@@ -388,59 +409,15 @@ router.get('/admin/export', requireAdmin, async (req, res) => {
   res.send(`\ufeff${csv}`);
 });
 
-async function verifyGoogleCredential(idToken) {
-  const configuredClientIds = getConfiguredGoogleClientIds();
-  if (!configuredClientIds.length) {
-    const error = new Error('Google sign-in is not configured. Please try again later.');
-    error.status = 503;
-    throw error;
-  }
-  if (!idToken) {
-    const error = new Error('Google credential is required.');
-    error.status = 400;
-    throw error;
-  }
-
-  let response;
-  try {
-    response = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
-  } catch (_error) {
-    const error = new Error('Could not verify your Google account. Please try again.');
-    error.status = 502;
-    throw error;
-  }
-  if (!response.ok) {
-    const error = new Error('Google sign-in could not verify this account.');
-    error.status = 401;
-    throw error;
-  }
-
-  const claims = await response.json();
-  const verifiedEmail = claims.email_verified === true || claims.email_verified === 'true';
-  const validAudience = Boolean(claims.aud && configuredClientIds.includes(String(claims.aud)));
-  const validIssuer = ['accounts.google.com', 'https://accounts.google.com'].includes(String(claims.iss));
-  const expiresAt = Number(claims.exp || 0);
-  if (!validAudience || !validIssuer || expiresAt <= Math.floor(Date.now() / 1000) || !verifiedEmail || !claims.email || !claims.sub) {
-    const error = new Error('Google returned an invalid or unverified account.');
-    error.status = 401;
-    throw error;
-  }
-
-  return {
-    id: String(claims.sub),
-    email: String(claims.email).trim().toLowerCase(),
-    fullName: String(claims.name || claims.given_name || '').trim(),
-    avatarUrl: String(claims.picture || '').trim(),
-  };
+function setBuyerAuthCookie(res, token) {
+  const production = process.env.NODE_ENV === 'production';
+  res.cookie('buyer_auth', token, { httpOnly: true, secure: production, sameSite: production ? 'none' : 'lax', maxAge: 30 * 24 * 60 * 60 * 1000, path: '/' });
 }
 
-function getConfiguredGoogleClientIds() {
-  return Array.from(new Set(
-    [process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_ID]
-      .map((value) => String(value || '').trim())
-      .filter(Boolean)
-      .filter((value) => !/your_|your-google|your_google_client_id_here|google_client_id_here|example|placeholder/i.test(value)),
- ));
-}
+router.post('/auth/logout', (req, res) => {
+  const production = process.env.NODE_ENV === 'production';
+  res.clearCookie('buyer_auth', { httpOnly: true, secure: production, sameSite: production ? 'none' : 'lax', path: '/' });
+  return res.json({ success: true });
+});
 
 module.exports = router;

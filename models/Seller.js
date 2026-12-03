@@ -20,10 +20,11 @@ const sellerSchema = new mongoose.Schema({
     required: true,
     lowercase: true,
     trim: true,
+    unique: true,
   },
   passwordHash: { type: String, select: false },
   authProvider: { type: String, enum: ['local', 'google'], default: 'local' },
-  googleId: { type: String, select: false },
+  googleId: { type: String, select: false, unique: true, sparse: true },
   connectorProfileId: { type: mongoose.Schema.Types.ObjectId, ref: 'ConnectorProfile', index: true, sparse: true },
   location: String,
   sellerType: {
